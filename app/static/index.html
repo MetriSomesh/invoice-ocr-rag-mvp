@@ -3,56 +3,158 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>EuniServ — Invoice Intelligence MVP</title>
+<title>Invoice Desk. GST invoice check</title>
 <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
-<header>
-  <h1>EuniServ — Invoice Intelligence</h1>
-  <p>Upload a scanned invoice. OCR reads it, the pipeline extracts fields, checks compliance, and answers questions from the document itself.</p>
-</header>
-<main>
-  <div class="card">
-    <h2>1 — Upload an invoice</h2>
-    <div class="drop" id="drop">Drop a PDF, JPG or PNG here — or <button class="secondary" type="button" id="browseBtn">Browse file</button>
-      <br><span class="muted">Camera-scanned PDFs are OCR'd with Tesseract after OpenCV cleanup. Digital PDFs use their text layer. Nothing leaves this computer.</span></div>
-    <input type="file" id="fileInput" accept=".pdf,.jpg,.jpeg,.png" hidden>
-    <label for="poTotal">Expected PO total (optional, in the invoice's currency) — enables the PO variance check</label>
-    <input type="number" id="poTotal" placeholder="e.g. 1343750" step="0.01">
-    <p><button id="uploadBtn" type="button">Process invoice</button></p>
-    <div id="status" class="muted"></div>
-  </div>
-
-  <div class="card" id="resultCard" hidden>
-    <h2>2 — Result</h2>
-    <div class="row">
-      <div><div class="kpi-label">Vendor</div><div id="rVendor">—</div></div>
-      <div><div class="kpi-label">Invoice</div><div id="rInv">—</div></div>
-      <div><div class="kpi-label">Total</div><div class="kpi" id="rTotal">—</div></div>
-      <div><div class="kpi-label">Verdict</div><div id="rVerdict">—</div></div>
-      <div><div class="kpi-label">Risk score</div><div class="kpi" id="rRisk">—</div></div>
-      <div><div class="kpi-label">OCR</div><div id="rOcr">—</div></div>
+<header class="topbar">
+  <div class="wrap topbar-in">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">✓</span>
+      <span class="brand-name">Invoice Desk</span>
     </div>
+    <div class="topbar-right">
+      <span class="top-tag">India GST</span>
+      <span class="top-tag">Runs on your computer</span>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="intro">
+    <h1>Check a GST invoice before you pay it.</h1>
+    <p>Upload the invoice. The app reads it, pulls out the vendor, GSTIN and amounts, and checks the GST maths. You decide, it only reports what it found.</p>
+  </div>
+
+  <section class="card upload-card">
+    <h2>Upload an invoice</h2>
+    <div class="drop" id="drop">
+      <div class="drop-main">
+        <span class="drop-icon" aria-hidden="true">⇪</span>
+        <span id="dropLabel">Drop a PDF, JPG or PNG here</span>
+        <button class="btn btn-light" type="button" id="browseBtn">Browse files</button>
+      </div>
+      <p class="drop-note">Camera scans are read with RapidOCR. Digital PDFs use their text layer. Nothing leaves this computer.</p>
+    </div>
+    <input type="file" id="fileInput" accept=".pdf,.jpg,.jpeg,.png" hidden>
+    <div class="form-grid">
+      <div class="field">
+        <label for="profileSel">Country profile</label>
+        <select id="profileSel"><option value="india" selected>India. GST (CGST + SGST / IGST, GSTIN, ₹)</option><option value="nigeria">Nigeria. VAT 7.5% (TIN, ₦)</option><option value="generic">Generic. No country-specific checks</option></select>
+        <p class="hint">Tax and currency rules for this invoice.</p>
+      </div>
+      <div class="field">
+        <label for="poTotal">Expected PO total (optional)</label>
+        <input type="number" id="poTotal" placeholder="e.g. 70800" step="0.01">
+        <p class="hint">In the invoice currency. ₹ for India. Enables the PO variance check.</p>
+      </div>
+    </div>
+    <label class="check-line"><input type="checkbox" id="llmToggle"> <span><strong>Gemini second pass</strong> (fills fields regex missed)</span></label>
+    <p class="hint check-hint">Off by default. When on, Gemini reads the OCR text and fills only the fields regex could not find. It can never invent a value, and any value that breaks the maths is rejected. It uses the Gemini API (one request per upload) and needs GEMINI_API_KEY in .env.</p>
+    <p><button class="btn btn-big" id="uploadBtn" type="button">Process invoice</button></p>
+    <div id="status" class="status" role="status"></div>
+  </section>
+
+  <section class="card result-card" id="resultCard" hidden>
+    <div class="result-top">
+      <div class="result-id">
+        <p class="eyebrow">Result</p>
+        <div class="vendor" id="rVendor">Not found</div>
+        <div class="inv-no mono" id="rInv">Not found</div>
+        <div id="rVerdict"></div>
+      </div>
+      <div class="result-total">
+        <p class="eyebrow">Grand total</p>
+        <div class="total" id="rTotal">Not found</div>
+        <p class="risk-line"><span class="risk-label">Risk</span> <span class="risk-num mono" id="rRisk">Not found</span>
+          <span class="risk-bar" id="riskBar" role="img" aria-label="Risk meter"><span class="risk-fill"></span><span class="tick t0">0</span><span class="tick t20">20</span><span class="tick t50">50</span><span class="tick t100">100</span></span>
+        </p>
+      </div>
+    </div>
+
+    <dl class="fields">
+      <div><dt>Profile</dt><dd id="rProfile">Not found</dd></div>
+      <div><dt>GSTIN</dt><dd class="mono" id="rGstin">Not found</dd></div>
+      <div><dt>OCR</dt><dd id="rOcr">Not found</dd></div>
+      <div><dt>Gemini 2nd pass</dt><dd id="rLlm">Not found</dd></div>
+      <div><dt>Review</dt><dd id="rReview">Not found</dd></div>
+    </dl>
+
+    <div class="split-wrap">
+      <h3>GST split</h3>
+      <table class="split"><tbody>
+        <tr><th scope="row">CGST</th><td class="num" id="rCgst">Not found</td></tr>
+        <tr><th scope="row">SGST</th><td class="num" id="rSgst">Not found</td></tr>
+        <tr><th scope="row">IGST</th><td class="num" id="rIgst">Not found</td></tr>
+      </tbody></table>
+    </div>
+
     <h3>Compliance checks</h3>
-    <table><thead><tr><th>Check</th><th>Status</th><th>Detail</th></tr></thead><tbody id="checksBody"></tbody></table>
-    <p><button class="secondary" id="rawBtn" type="button">Show raw OCR text</button>
-    <button class="secondary" id="auditBtn" type="button">Download audit trail (JSON)</button></p>
+    <p class="hint">INFO means the check had nothing to check (no PO supplied, no due date printed). Shown, but it does not move the risk score or verdict.</p>
+    <div class="table-scroll">
+    <table class="checks"><thead><tr><th>Check</th><th>Status</th><th>Detail</th></tr></thead><tbody id="checksBody"></tbody></table>
+    </div>
+    <p class="actions"><button class="btn btn-outline" id="rawBtn" type="button">Show raw OCR text</button>
+    <button class="btn btn-outline" id="auditBtn" type="button">Download audit trail (JSON)</button>
+    <button class="btn btn-outline" id="csvBtn" type="button">Download line items (CSV)</button>
+    <button class="btn btn-danger" id="deleteBtn" type="button">Delete this invoice</button></p>
     <pre id="rawPre" hidden></pre>
-  </div>
+  </section>
 
-  <div class="card" id="askCard" hidden>
-    <h2>3 — Ask the invoice (RAG)</h2>
-    <label for="q">Question — answered only from this invoice, with citations</label>
-    <input type="text" id="q" placeholder="e.g. What is the VAT amount and is the PO total matched?">
-    <p><button id="askBtn" type="button">Ask</button> <span id="askModel" class="muted"></span></p>
+  <section class="card" id="correctCard" hidden>
+    <h2>Correct extracted fields</h2>
+    <p class="hint">Fix anything OCR misread. Saving recomputes the compliance checks from the corrected values, records the change in the audit trail, and resets the review status to pending.</p>
+    <div class="form-grid">
+      <div class="field"><label for="cVendor">Vendor</label><input type="text" id="cVendor"></div>
+      <div class="field"><label for="cInv">Invoice number</label><input type="text" id="cInv"></div>
+      <div class="field"><label for="cDate">Invoice date</label><input type="text" id="cDate"></div>
+      <div class="field"><label for="cDue">Due date</label><input type="text" id="cDue"></div>
+      <div class="field"><label for="cPo">PO number</label><input type="text" id="cPo"></div>
+      <div class="field"><label for="cTin">GSTIN / Tax ID</label><input type="text" id="cTin"></div>
+      <div class="field"><label for="cGstin">GSTIN (India)</label><input type="text" id="cGstin"></div>
+      <div class="field"><label for="cSubtotal">Subtotal</label><input type="number" id="cSubtotal" step="0.01"></div>
+      <div class="field"><label for="cVat">Total GST / VAT amount</label><input type="number" id="cVat" step="0.01"></div>
+      <div class="field"><label for="cCgst">CGST</label><input type="number" id="cCgst" step="0.01"></div>
+      <div class="field"><label for="cSgst">SGST</label><input type="number" id="cSgst" step="0.01"></div>
+      <div class="field"><label for="cIgst">IGST</label><input type="number" id="cIgst" step="0.01"></div>
+      <div class="field"><label for="cTotal">Total</label><input type="number" id="cTotal" step="0.01"></div>
+    </div>
+    <p><button class="btn" id="saveCorrectionBtn" type="button">Save correction</button> <span id="correctStatus" class="hint"></span></p>
+  </section>
+
+  <section class="card" id="reviewCard" hidden>
+    <h2>Human review</h2>
+    <div class="form-grid">
+      <div class="field"><label for="reviewer">Reviewer</label><input type="text" id="reviewer" placeholder="Your name"></div>
+      <div class="field"><label for="reviewNote">Note (optional)</label><input type="text" id="reviewNote" placeholder="e.g. Totals verified against the paper copy"></div>
+    </div>
+    <p><button class="btn" id="approveBtn" type="button">Approve</button>
+    <button class="btn btn-danger" id="rejectBtn" type="button">Reject</button>
+    <span id="reviewStatus" class="hint"></span></p>
+  </section>
+
+  <section class="card" id="askCard" hidden>
+    <h2>Ask the invoice</h2>
+    <label for="q">Question. Answered only from this invoice, with citations</label>
+    <input type="text" id="q" placeholder="e.g. What is the GST amount and is the PO total matched?">
+    <p><button class="btn" id="askBtn" type="button">Ask</button> <span id="askModel" class="hint"></span></p>
     <div id="answer"></div>
-  </div>
+  </section>
 
-  <div class="card">
-    <h2>Processed invoices</h2>
-    <div id="list" class="muted">No invoices yet — upload one above.</div>
-  </div>
+  <section class="card list-card">
+    <div class="list-head">
+      <h2>Processed invoices</h2>
+      <p class="list-actions"><button class="btn btn-outline" id="exportAllBtn" type="button">Download all invoices (CSV)</button>
+      <button class="btn btn-danger" id="resetBtn" type="button">Reset. Delete all invoices</button></p>
+    </div>
+    <div class="table-scroll" id="listWrap">
+      <div id="list" class="empty-note">No invoices yet. Upload one above.</div>
+    </div>
+  </section>
 </main>
+<footer class="wrap foot">
+  <p>Invoice Desk runs locally. No invoice leaves your computer. RapidOCR reads scans, Gemini is off unless you switch it on.</p>
+</footer>
 <script src="/static/app.js"></script>
 </body>
 </html>

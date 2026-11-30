@@ -16,7 +16,7 @@ Fallback paths (no key, or no sentence-transformers):
     "no line matches" when none do), labelled model="extractive-fallback"
     and is_fallback=True. Never a fake LLM answer.
 
-All functions are lazy — importing this module never calls an API or
+All functions are lazy. importing this module never calls an API or
 loads a model. That keeps `pytest` and `py_compile` offline-safe.
 """
 from __future__ import annotations
@@ -34,8 +34,14 @@ COLLECTION_PREFIX = "invoice"
 def _gemini_embeddings():
     from langchain_google_genai import GoogleGenerativeAIEmbeddings
 
+    # request_options timeout: the embeddings client is gRPC-based; on a
+    # network where that transport is blocked the default is a ~60s stall
+    # before it raises. 10s fails fast. the upload path catches the error
+    # and falls back to BM25 retrieval, so a slow/blocked embeddings call
+    # must never stall an upload.
     return GoogleGenerativeAIEmbeddings(
-        model=settings.embedding_model, google_api_key=settings.gemini_api_key
+        model=settings.embedding_model, google_api_key=settings.gemini_api_key,
+        request_options={"timeout": 10},
     )
 
 
@@ -52,7 +58,7 @@ def get_embedding_function():
         return _gemini_embeddings()
     try:
         return _local_embeddings()
-    except Exception as exc:  # noqa: BLE001 — fall through to BM25
+    except Exception as exc:  # noqa: BLE001. fall through to BM25
         raise RuntimeError(
             "No embedding model available: set GEMINI_API_KEY in .env, or "
             "install sentence-transformers (pip install sentence-transformers)."
@@ -85,6 +91,13 @@ def index_chunks(invoice_id: int, chunks: list[dict]) -> int:
     if docs:
         vs.add_documents(docs)
     return len(docs)
+
+
+def delete_invoice_index(invoice_id: int) -> None:
+    """Delete an invoice's Chroma collection (best effort; raises if no
+    embeddings are configured, which the caller treats as 'nothing to do')."""
+    vs = get_vectorstore(invoice_id)
+    vs.delete_collection()
 
 
 # --- BM25 fallback (no embeddings at all) ---------------------------------
@@ -137,7 +150,7 @@ def _query_terms(question: str) -> list[str]:
 
 # One field, several printed names. A Malaysian receipt labels the TIN "GSTNO"
 # and the tax "GST"; matching those spellings is terminology lookup, not
-# guessing — the answer is still the line as printed.
+# guessing. the answer is still the line as printed.
 _TERM_ALIASES = {
     "tin": ("gstno", "gst no", "taxid", "tax id", "vat no", "vatno"),
     "gst": ("vat", "sales tax"),
@@ -153,7 +166,7 @@ def _score_line(line: str, terms: list[str]) -> float:
     """Score one OCR line against the question terms.
 
     An exact token match beats a substring match, because OCR merges words
-    ("SIMPLIFIEDTAXINVOICE") — substring still recovers those, without
+    ("SIMPLIFIEDTAXINVOICE"). substring still recovers those, without
     letting a short number match unrelated digits.
     """
     low = line.lower()
@@ -227,7 +240,7 @@ def ask_question(invoice_id: int, question: str, chunks: list[dict],
 
     Returns {answer, citations, model, is_fallback, warning}.
     """
-    # 1. Retrieve — Chroma if embeddings work, BM25 otherwise.
+    # 1. Retrieve. Chroma if embeddings work, BM25 otherwise.
     retrieved: list[dict] = []
     used_bm25 = False
     try:
@@ -247,25 +260,29 @@ def ask_question(invoice_id: int, question: str, chunks: list[dict],
     if not retrieved:
         return {"answer": "No relevant text was found in this invoice for that question.",
                 "citations": [], "model": "extractive-fallback", "is_fallback": True,
-                "warning": "No chunks retrieved — the invoice text may be empty or unreadable."}
+                "warning": "No chunks retrieved. the invoice text may be empty or unreadable."}
 
     context = "\n\n".join(
         f"[{r['chunk']['chunk_id']} | {r['chunk']['section']} | page {r['chunk']['page']}]\n{r['chunk']['text']}"
         for r in retrieved
     )
 
-    # 2. LLM answer (Gemini) — only from retrieved context.
+    # 2. LLM answer (Gemini). only from retrieved context.
     if settings.has_gemini_key:
         try:
             from langchain_google_genai import ChatGoogleGenerativeAI
 
+            # transport="rest": the default gRPC transport is blocked by
+            # MITM egress proxies (TLS handshake failure, ~60s stall with
+            # retries); REST goes through the proxy and fails fast instead.
             llm = ChatGoogleGenerativeAI(model=settings.llm_model,
                                          google_api_key=settings.gemini_api_key,
-                                         temperature=0)
+                                         temperature=0, timeout=15, max_retries=1,
+                                         transport="rest")
             prompt = (
                 "You are an invoice analyst. Answer the question using ONLY the "
                 "invoice excerpts below. If the answer is not in the excerpts, say "
-                "so plainly — do not guess or use outside knowledge. "
+                "so plainly. do not guess or use outside knowledge. "
                 "Cite the chunk id for each fact you use.\n\n"
                 f"EXCERPTS:\n{context}\n\nQUESTION: {question}\n\nANSWER:"
             )
@@ -273,16 +290,16 @@ def ask_question(invoice_id: int, question: str, chunks: list[dict],
             return {"answer": str(answer), "citations": _citations(retrieved),
                     "model": settings.llm_model, "is_fallback": False,
                     "warning": "Retrieval used BM25 fallback (embeddings unavailable)." if used_bm25 else None}
-        except Exception as exc:  # noqa: BLE001 — fall through to extractive
+        except Exception as exc:  # noqa: BLE001. fall through to extractive
             warning = f"Gemini call failed ({exc}); using extractive fallback."
 
     else:
-        warning = "No GEMINI_API_KEY set — extractive fallback answer (no LLM)."
+        warning = "No GEMINI_API_KEY set. extractive fallback answer (no LLM)."
 
-    # 3. Extractive fallback — matching lines verbatim, clearly labelled.
+    # 3. Extractive fallback. matching lines verbatim, clearly labelled.
     body = _extractive_answer(question, retrieved)
     answer = (
-        "Based on the retrieved invoice text (extractive answer — no LLM was used):\n\n"
+        "Based on the retrieved invoice text (extractive answer. no LLM was used):\n\n"
         f"{body}"
     )
     return {"answer": answer, "citations": _citations(retrieved),

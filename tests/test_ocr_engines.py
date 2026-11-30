@@ -1,4 +1,4 @@
-"""OCR-engine adapter tests — pure logic, no model, no Tesseract, no network.
+"""OCR-engine adapter tests. pure logic, no model, no network.
 
 The RapidOCR adapter is tested with synthetic engine output (the shape
 RapidOCR returns: [box, text, score] per detected line), so these tests run
@@ -17,23 +17,23 @@ def _box(x0, y0, x1, y1):
 
 
 def test_respace_restores_camel_case():
-    assert _respace("WestAfricaLogisticsLtd") == "West Africa Logistics Ltd"
+    assert _respace("SampleTradersPvtLtd") == "Sample Traders Pvt Ltd"
     assert _respace("UnitPriceAmount") == "Unit Price Amount"
     assert _respace("PONo:PO-4471") == "PO No:PO-4471"
 
 
 def test_respace_leaves_serials_alone():
-    # Document numbers are letters glued to digits — splitting them would
+    # Document numbers are letters glued to digits. splitting them would
     # destroy the invoice number the extractor looks for.
     assert _respace("CS00084670") == "CS00084670"
-    assert _respace("INV-9912") == "INV-9912"
+    assert _respace("INV-2026-001") == "INV-2026-001"
     assert _respace("12345678-0001") == "12345678-0001"
 
 
 def test_rapid_output_becomes_page_with_boxes_and_text():
     result = [
-        [_box(95, 99, 334, 131), "WestAfricaLogisticsLtd", 0.99],
-        [_box(95, 179, 306, 209), "InvoiceNo:INV-9912", 0.98],
+        [_box(95, 99, 334, 131), "SampleTradersPvtLtd", 0.99],
+        [_box(95, 179, 306, 209), "InvoiceNo:INV-2026-001", 0.98],
         [_box(101, 456, 213, 487), "Steel pipes", 0.96],
         [_box(268, 455, 298, 480), "10", 1.00],
         [_box(318, 454, 399, 478), "100,000", 0.98],
@@ -42,16 +42,16 @@ def test_rapid_output_becomes_page_with_boxes_and_text():
     page = _rapid_to_page(result, 1)
     assert page.method == "camera-scan-ocr"
     assert len(page.words) == 6
-    # Confidence is reported on the same 0-100 scale as Tesseract's.
+    # Confidence is reported on a 0-100 scale.
     assert 90 <= page.confidence <= 100
     # Line 1 = header row, line 2 = the item row rebuilt from its columns.
-    assert page.text.splitlines()[0] == "West Africa Logistics Ltd"
+    assert page.text.splitlines()[0] == "Sample Traders Pvt Ltd"
     assert "Steel pipes 10 100,000 1,000,000" in page.text
 
 
 def test_rapid_boxes_feed_the_column_item_parser():
-    # The table parser must work off RapidOCR boxes exactly as it does off
-    # Tesseract words: qty / unit / amount by x position, not line order.
+    # The table parser must work off RapidOCR boxes:
+    # qty / unit / amount by x position, not line order.
     from app.extract import extract_fields
 
     result = [

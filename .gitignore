@@ -13,3 +13,13 @@ uploads/*
 .DS_Store
 Thumbs.db
 *.log
+
+# internal planning notes (name the client; not for publication)
+INDIA_PLAN.md
+UI_REDESIGN.md
+UI_REDESIGN_V2.md
+
+# one-off debug captures from layout debugging
+/exif6.json
+/photo-result.json
+/rot90.json

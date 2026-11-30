@@ -1,56 +1,46 @@
-"""Real OCR for camera-scanned PDFs and image scans.
+"""OCR for camera-scanned PDFs and image scans. RapidOCR only.
 
-Pipeline (in order):
+Pipeline:
   1. PDF with a text layer (digital PDF) -> PyMuPDF text extraction.
      This is exact, no OCR error. Used only when the layer yields real text.
   2. Otherwise (camera-scanned PDF, or JPG/PNG) -> render each page to an
-     image at 300 DPI (pdf2image / Poppler) and OCR it with either engine:
-       * RapidOCR (PP-OCR models via ONNX, no system deps) — default when
-         installed, because it is markedly better on photos of small print;
-       * Tesseract 5 + OpenCV (grayscale -> deskew -> Otsu).
-     `OCR_ENGINE=auto|rapidocr|tesseract` in .env chooses.
-  3. Confidence is the mean per-word (Tesseract) or per-line (RapidOCR)
-     score, 0-100. The two scales are not identical — RapidOCR's recognition
-     scores run higher — so the engine is reported alongside the number and
-     a cross-engine comparison is never made on confidence alone.
-     Both engines return bounding boxes so extraction can parse the
+     image at 300 DPI (pdf2image / Poppler, or PyMuPDF as fallback) and OCR
+     it with RapidOCR (PP-OCR models via ONNX, no system binaries).
+  3. Confidence is the mean per-line RapidOCR recognition score, 0-100.
+     The engine is reported alongside the number.
+     RapidOCR returns bounding boxes so extraction can parse the
      line-item table by column position.
 
-Tesseract needs system binaries (see README): `tesseract` and Poppler
-(`pdftoppm`) for PDF rendering. RapidOCR needs neither (PDF pages are
-rendered by PyMuPDF as a fallback when Poppler is absent).
+RapidOCR is the only OCR engine. If rapidocr-onnxruntime is not
+installed, OCR raises a clear error naming it. There is no fallback.
 """
 from __future__ import annotations
 
-import io
 import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import cv2
 import fitz  # PyMuPDF
 import numpy as np
-import pytesseract
 from pdf2image import convert_from_path
-from PIL import Image
+from PIL import Image, ImageOps
 
 from .config import settings
-
-if settings.tesseract_cmd:
-    pytesseract.pytesseract.tesseract_cmd = settings.tesseract_cmd
 
 
 @dataclass
 class OCRPage:
     page: int
     text: str
-    confidence: float | None  # mean word confidence, 0-100, or None for text-layer
+    confidence: float | None  # mean line confidence, 0-100, or None for text-layer
     method: str  # "digital-pdf-text" | "camera-scan-ocr"
     # Word boxes for layout-aware extraction: {text, left, top, width, height, conf}.
     # Empty for text-layer pages (no OCR was run).
     words: list[dict] = field(default_factory=list)
-    engine: str = ""  # "rapidocr" | "tesseract" | "" (text layer)
+    engine: str = ""  # "rapidocr" | "" (text layer)
+    rotated_180: bool = False  # True when a retry won (any angle)
+    rotation: int = 0  # degrees the winning retry rotated the page by
 
 
 @dataclass
@@ -74,6 +64,14 @@ def _rapidocr_available() -> bool:
     return True
 
 
+def _require_rapidocr() -> None:
+    if not _rapidocr_available():
+        raise RuntimeError(
+            "RapidOCR is not installed. Run: pip install rapidocr-onnxruntime "
+            "(see requirements.txt). There is no other OCR engine in this app."
+        )
+
+
 _RAPID_ENGINE = None
 
 
@@ -81,6 +79,7 @@ def _rapidocr_engine():
     """Lazily build the RapidOCR engine (model load is ~1-2 s, once)."""
     global _RAPID_ENGINE
     if _RAPID_ENGINE is None:
+        _require_rapidocr()
         from rapidocr_onnxruntime import RapidOCR
 
         _RAPID_ENGINE = RapidOCR()
@@ -90,9 +89,9 @@ def _rapidocr_engine():
 def _respace(text: str) -> str:
     """Restore word spaces that PP-OCR recognition drops.
 
-    RapidOCR returns 'WestAfricaLogisticsLtd' / 'PO No' as one run. Two
+    RapidOCR returns 'NorthbridgeTradersLtd' / 'PO No' as one run. Two
     camel-case rules put the boundaries back without touching serials
-    ('CS00084670', 'INV-9912') — letters next to digits are left alone
+    ('CS00084670', 'INV-9912'). letters next to digits are left alone
     because that is exactly how document numbers look.
     """
     t = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text)
@@ -104,8 +103,8 @@ def _rapid_to_page(result, page_no: int) -> OCRPage:
     """Convert RapidOCR output to boxes + text + confidence.
 
     Each detected box is one token for the table parser (PP-OCR already
-    separates qty / unit price / amount into their own boxes), so the same
-    column-based line-item parsing applies as for Tesseract words.
+    separates qty / unit price / amount into their own boxes), so the
+    column-based line-item parsing applies to these word boxes.
     """
     words: list[dict] = []
     confs: list[float] = []
@@ -166,156 +165,91 @@ def _ocr_rapidocr(pil_img: Image.Image, page_no: int) -> OCRPage:
     return page
 
 
-
-def _check_binaries() -> None:
-    if shutil.which("tesseract") is None and not settings.tesseract_cmd:
-        raise RuntimeError(
-            "Tesseract not found on PATH. Install it first — macOS: 'brew install tesseract', "
-            "Windows: install from https://github.com/UB-Mannheim/tesseract/wiki "
-            "and set TESSERACT_CMD in .env. See README.md."
-        )
+def _ocr_page_once(pil_img: Image.Image, page_no: int) -> OCRPage:
+    """OCR one page with RapidOCR. No fallback engine exists."""
+    return _ocr_rapidocr(pil_img, page_no)
 
 
-def _deskew(gray: np.ndarray) -> np.ndarray:
-    """Correct small rotation from text blobs, not from every dark pixel.
+def _page_score(page: OCRPage) -> tuple[int, float]:
+    """How much text a page yielded: (word count, confidence or 0)."""
+    return (len(page.text.split()), page.confidence or 0.0)
 
-    The old version took minAreaRect over *all* dark pixels, so page rules,
-    borders or a barcode tilted the whole page. Here only small, text-sized
-    connected components vote, the median angle wins, and nothing is
-    rotated for tiny (<0.5 deg) or implausible (>7 deg) results.
+
+def _median_aspect(words: list[dict]) -> float:
+    """Median width/height of the detected boxes.
+
+    Upright document text is much wider than it is tall (5 to 8 is
+    typical). Text detected sideways is taller than wide (below 1.0).
     """
-    try:
-        h, w = gray.shape[:2]
-        _, bw = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-        n, labels, stats, _ = cv2.connectedComponentsWithStats(bw, 8)
-        angles: list[float] = []
-        for i in range(1, n):
-            x, y, cw, ch, area = stats[i]
-            if not (30 <= area <= 2000) or ch > h * 0.05 or cw > w * 0.2:
-                continue
-            pts = np.column_stack(np.where(labels[y:y + ch, x:x + cw] == i))
-            if len(pts) < 10:
-                continue
-            a = float(cv2.minAreaRect(pts)[-1])
-            a = -(90 + a) if a < -45 else -a
-            if abs(a) < 20:
-                angles.append(a)
-        if len(angles) < 20:
-            return gray
-        angle = float(np.median(angles))
-        if abs(angle) < 0.5 or abs(angle) > 7:
-            return gray
-        m = cv2.getRotationMatrix2D((w // 2, h // 2), angle, 1.0)
-        return cv2.warpAffine(gray, m, (w, h), flags=cv2.INTER_CUBIC,
-                              borderMode=cv2.BORDER_REPLICATE)
-    except Exception:
-        return gray
+    ratios = sorted(w["width"] / w["height"] for w in words
+                    if (w.get("height") or 0) > 0)
+    if not ratios:
+        return 0.0
+    return ratios[len(ratios) // 2]
 
 
-def _preprocess(pil_img: Image.Image) -> np.ndarray:
-    """Camera-scan cleanup: grey -> deskew -> global Otsu threshold.
+def _looks_sideways(page: OCRPage) -> bool:
+    """True when the page was photographed / scanned at 90 degrees.
 
-    Global Otsu keeps stroke edges intact; adaptive thresholding was
-    measurably worse on a 200 DPI phone scan (see module docstring), and
-    the heavy `fastNlMeansDenoising` pass only blurred thin print.
+    Confidence cannot detect this: RapidOCR reads a sideways page with
+    high confidence (measured 98.4 on a 90-degree render), it just packs
+    the whole page into one or two very long lines because every text
+    box is vertical. So the signal is geometric: vertical boxes plus a
+    collapsed line count.
     """
-    img = np.array(pil_img.convert("RGB"))
-    gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
-    gray = _deskew(gray)
-    blurred = cv2.GaussianBlur(gray, (3, 3), 0)
-    _, clean = cv2.threshold(blurred, 0, 255,
-                             cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    return clean
+    if len(page.words) < 5 or len(page.text.splitlines()) > 4:
+        return False
+    return _median_aspect(page.words) < 1.0
 
 
-def _ocr_tesseract(pil_img: Image.Image, page_no: int) -> OCRPage:
-    """One Tesseract pass: word boxes + text + confidence, all from the same run.
-
-    The old version ran Tesseract twice (image_to_data for confidence, then
-    image_to_string for the text), so the reported confidence could belong
-    to a different reading than the text shown. Now the text is rebuilt
-    from the same word boxes, which also gives extraction the column
-    positions it needs to parse line items as a table.
-    """
-    _check_binaries()
-    clean = _preprocess(pil_img)
-    data = pytesseract.image_to_data(
-        clean, lang=settings.ocr_lang, config="--psm 6",
-        output_type=pytesseract.Output.DICT,
-    )
-
-    words: list[dict] = []
-    lines: dict[tuple[int, int, int], list[int]] = {}
-    confs: list[float] = []
-    for i, text in enumerate(data.get("text", [])):
-        token = str(text).strip()
-        if not token:
-            continue
-        try:
-            conf = float(data["conf"][i])
-        except (TypeError, ValueError, IndexError):
-            conf = -1.0
-        if conf >= 0:
-            confs.append(conf)
-        words.append({
-            "text": token,
-            "left": int(data["left"][i]),
-            "top": int(data["top"][i]),
-            "width": int(data["width"][i]),
-            "height": int(data["height"][i]),
-            "conf": conf,
-        })
-        key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
-        lines.setdefault(key, []).append(len(words) - 1)
-
-    text_lines: list[str] = []
-    for key in sorted(lines):
-        idx = sorted(lines[key], key=lambda j: words[j]["left"])
-        line = " ".join(words[j]["text"] for j in idx).strip()
-        if line:
-            text_lines.append(line)
-
-    avg = round(sum(confs) / len(confs), 1) if confs else None
-    return OCRPage(page=page_no, text="\n".join(text_lines).strip(),
-                   confidence=avg, method="camera-scan-ocr", words=words,
-                   engine="tesseract")
-
-
-def _resolve_engine() -> str:
-    """Pick the OCR engine from OCR_ENGINE + what is actually installed."""
-    choice = (settings.ocr_engine or "auto").lower()
-    if choice == "rapidocr":
-        if not _rapidocr_available():
-            raise RuntimeError(
-                "OCR_ENGINE=rapidocr but rapidocr-onnxruntime is not installed. "
-                "Run: pip install rapidocr-onnxruntime (or set OCR_ENGINE=auto)."
-            )
-        return "rapidocr"
-    if choice == "tesseract":
-        return "tesseract"
-    return "rapidocr" if _rapidocr_available() else "tesseract"
+def _page_rank(page: OCRPage) -> tuple[int, int, float]:
+    """Rank a candidate OCR pass: upright layout first, then words, then
+    confidence. Confidence is deliberately last because a sideways page
+    can score 98% while being unusable."""
+    upright = 1 if _median_aspect(page.words) >= 1.0 else 0
+    return (upright, len(page.words), page.confidence or 0.0)
 
 
 def _ocr_page(pil_img: Image.Image, page_no: int) -> OCRPage:
-    """OCR one page with the configured engine, degrading to Tesseract."""
-    engine = _resolve_engine()
-    if engine == "rapidocr":
+    """OCR one page, trying rotated passes when the page looks wrong.
+
+    Two retry triggers:
+      - a sideways page (90 or 270 degrees): vertical text boxes, few
+        long lines. Both quarter turns are tried.
+      - a bad first pass (confidence under 40, fewer than 5 words, or
+        under 20 characters): the 180-degree retry, as before.
+
+    A normal page pays no extra OCR pass. The better pass wins, and the
+    angle that won is recorded (OCRPage.rotation, rotated_180).
+    """
+    page = _ocr_page_once(pil_img, page_no)
+    words, conf = _page_score(page)
+    first_pass_ok = conf >= 40 and words >= 5 and len(page.text.strip()) >= 20
+    if _looks_sideways(page):
+        angles = (90, 270)
+    elif first_pass_ok:
+        return page
+    else:
+        angles = (180,)
+
+    best = page
+    for deg in angles:
         try:
-            return _ocr_rapidocr(pil_img, page_no)
-        except Exception as exc:  # noqa: BLE001 — never lose the page
-            if (settings.ocr_engine or "auto").lower() == "rapidocr":
-                raise RuntimeError(f"RapidOCR failed: {exc}") from exc
-            page = _ocr_tesseract(pil_img, page_no)
-            page.engine = f"tesseract (rapidocr failed: {exc})"
-            return page
-    return _ocr_tesseract(pil_img, page_no)
+            cand = _ocr_page_once(pil_img.rotate(deg, expand=True), page_no)
+        except Exception:  # noqa: BLE001 - the current best stands
+            continue
+        if _page_rank(cand) > _page_rank(best):
+            cand.rotated_180 = True
+            cand.rotation = deg
+            best = cand
+    return best
 
 
 def _render_pdf_pages(p) -> list[Image.Image]:
     """Render PDF pages to images: Poppler if present, else PyMuPDF.
 
     PyMuPDF is already a dependency, so a camera-scan PDF still works on a
-    machine without Poppler — it just uses the other renderer.
+    machine without Poppler. It just uses the other renderer.
     """
     if shutil.which("pdftoppm") or settings.poppler_path:
         return convert_from_path(str(p), dpi=settings.ocr_dpi,
@@ -327,7 +261,6 @@ def _render_pdf_pages(p) -> list[Image.Image]:
         images.append(Image.frombytes("RGB", (pix.width, pix.height), pix.samples))
     doc.close()
     return images
-
 
 
 def _digital_pdf_text(path: Path) -> list[OCRPage] | None:
@@ -348,6 +281,22 @@ def _digital_pdf_text(path: Path) -> list[OCRPage] | None:
         return pages if total >= 50 else None
     except Exception:
         return None
+
+
+def _load_image(path: Path) -> Image.Image:
+    """Open a photo and apply the EXIF orientation the camera stored.
+
+    Phone cameras save the sensor image and record the display rotation
+    in EXIF. Without transposing, a portrait photo reaches OCR sideways
+    and the page reads as one scrambled line. This is a lossless pixel
+    rotation, not image enhancement: nothing is rewritten or invented.
+    """
+    img = Image.open(path)
+    try:
+        img = ImageOps.exif_transpose(img)
+    except Exception:  # noqa: BLE001 - a missing / bad EXIF block is fine
+        pass
+    return img
 
 
 def process_file(path: str | Path) -> OCRResult:
@@ -376,7 +325,7 @@ def process_file(path: str | Path) -> OCRResult:
                          engine=next((pg.engine for pg in pages if pg.engine), ""))
 
     if suffix in {".jpg", ".jpeg", ".png"}:
-        pages = [_ocr_page(Image.open(p), 1)]
+        pages = [_ocr_page(_load_image(p), 1)]
         return OCRResult(full_text=pages[0].text, pages=pages,
                          method=pages[0].method, avg_confidence=pages[0].confidence,
                          engine=pages[0].engine)
@@ -387,4 +336,4 @@ def process_file(path: str | Path) -> OCRResult:
                          pages=[OCRPage(page=1, text=text.strip(), confidence=None, method="text-file")],
                          method="text-file", avg_confidence=None)
 
-    raise ValueError(f"Unsupported file type: {suffix} — upload PDF, JPG or PNG.")
+    raise ValueError(f"Unsupported file type: {suffix}. Upload PDF, JPG or PNG.")

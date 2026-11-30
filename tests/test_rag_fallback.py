@@ -1,4 +1,4 @@
-"""Extractive-fallback answer tests — no LLM, no embeddings, no network.
+"""Extractive-fallback answer tests. no LLM, no embeddings, no network.
 
 The fallback must answer from the retrieved OCR lines and nothing else: it
 may pick and order lines, but it can never invent a value.
@@ -19,7 +19,7 @@ def _r(chunk_id, section, text):
 
 RECEIPT = [
     _r("header-0", "header",
-       "PERNIAGAAN ZHENG HUI\nSIMPLIFIED TAX INVOICE\n"
+       "ANONYMISED VENDOR\nSIMPLIFIED TAX INVOICE\n"
        "Receipt#CS00084670\nDate: 09/03/2018"),
     _r("line_items-1", "line_items",
        "Item Qty Price Amount\n"
@@ -46,7 +46,7 @@ def test_answer_picks_matching_lines_not_the_whole_chunk():
     answer = _extractive_answer("What is the total?", RECEIPT)
     assert "Total(RM): 332.30" in answer
     assert "[totals-2]" in answer
-    # Only matching lines are returned — not every line of every chunk.
+    # Only matching lines are returned. not every line of every chunk.
     assert "Item Qty Price Amount" not in answer
 
 
@@ -76,7 +76,7 @@ def test_unmatched_question_says_so_instead_of_dumping_text():
 
 def test_never_invents_a_value():
     # Every number the fallback prints must already exist in the retrieved
-    # text — a question about a field the document lacks must not conjure one.
+    # text. a question about a field the document lacks must not conjure one.
     source = " ".join(r["chunk"]["text"] for r in RECEIPT)
     for q in ("What is the shipping cost?", "What is the total VAT rate?",
               "What is the receipt number and total?"):
@@ -86,10 +86,10 @@ def test_never_invents_a_value():
 def test_tin_question_finds_the_gstno_line():
     # Malaysian receipts print the TIN as "GSTNO"; asking for the TIN must
     # find it without the app ever rewriting the printed label.
-    receipt = [_r("header-0", "header", "PERNIAGAAN ZHENG HUI\nJM0325955-V"),
-               _r("tax-1", "tax", "GSTNO:000800589824\nTotal GST(RM): 18.81")]
+    receipt = [_r("header-0", "header", "ANONYMISED VENDOR\nREG-0000000-X"),
+               _r("tax-1", "tax", "GSTNO:000123456789\nTotal GST(RM): 18.81")]
     answer = _extractive_answer("What is the vendor TIN?", receipt)
-    assert "GSTNO:000800589824" in answer
+    assert "GSTNO:000123456789" in answer
     assert "[tax-1]" in answer
 
 

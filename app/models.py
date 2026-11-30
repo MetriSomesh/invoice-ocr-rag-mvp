@@ -1,7 +1,6 @@
-"""SQLAlchemy models. Nothing here is seeded with fake invoices —
-an empty database is a real empty state (the UI shows 'No invoices yet').
+"""SQLAlchemy models. Nothing here is seeded with fake invoices. an empty database is a real empty state (the UI shows 'No invoices yet').
 """
-from sqlalchemy import JSON, Column, DateTime, Float, Integer, String, Text, func
+from sqlalchemy import JSON, Boolean, Column, DateTime, Float, Integer, String, Text, func
 
 from .database import Base
 
@@ -14,10 +13,23 @@ class Invoice(Base):
     file_type = Column(String(32), nullable=False)  # pdf / jpg / png
     ocr_method = Column(String(64), nullable=False, default="unknown")
     # e.g. "digital-pdf-text" or "camera-scan-ocr"
+    ocr_engine = Column(String(64), nullable=True)  # "rapidocr" / None (text layer)
     ocr_confidence = Column(Float, nullable=True)  # 0-100, mean word confidence
     raw_text = Column(Text, nullable=False, default="")
+    # Where the uploaded file was stored on disk (uuid name in uploads/);
+    # the original filename is in `filename`. Needed so delete can remove it.
+    stored_name = Column(String(512), nullable=True)
+    # Human review: pending until a reviewer approves / rejects. A field
+    # correction resets this to pending (the old approval no longer applies).
+    review_status = Column(String(32), nullable=False, default="pending")
+    reviewer = Column(String(256), nullable=True)
+    review_note = Column(Text, nullable=True)
 
-    # Extracted fields (None = not found in the OCR text — never invented)
+    # Country profile used for this invoice's tax rules (india /
+    # nigeria / generic). Default india; see app/profiles.py.
+    profile = Column(String(32), nullable=True, default="india")
+
+    # Extracted fields (None = not found in the OCR text. never invented)
     vendor = Column(String(512), nullable=True)
     invoice_number = Column(String(128), nullable=True, index=True)
     invoice_date = Column(String(32), nullable=True)
@@ -28,6 +40,18 @@ class Invoice(Base):
     subtotal = Column(Float, nullable=True)
     vat_amount = Column(Float, nullable=True)
     total = Column(Float, nullable=True)
+    # Indian GST split (None when the document has no split; vat_amount
+    # is always the TOTAL tax). gstin_valid is format-only. a valid
+    # format does not mean the GSTIN is registered.
+    cgst_amount = Column(Float, nullable=True)
+    sgst_amount = Column(Float, nullable=True)
+    igst_amount = Column(Float, nullable=True)
+    gst_rate = Column(Float, nullable=True)
+    gstin = Column(String(32), nullable=True)
+    gstin_valid = Column(Boolean, nullable=True)
+    buyer_gstin = Column(String(32), nullable=True)
+    place_of_supply = Column(String(128), nullable=True)
+    hsn_codes = Column(JSON, nullable=True)
     expected_po_total = Column(Float, nullable=True)
     line_items = Column(JSON, nullable=True)  # list of {description, qty, unit_price, amount}
     bank_details = Column(Text, nullable=True)
@@ -57,7 +81,7 @@ class ComplianceCheck(Base):
     id = Column(Integer, primary_key=True, index=True)
     invoice_id = Column(Integer, nullable=False, index=True)
     name = Column(String(128), nullable=False)
-    status = Column(String(16), nullable=False)  # PASS / FAIL / WARN
+    status = Column(String(16), nullable=False)  # PASS / FAIL / WARN / INFO
     detail = Column(Text, nullable=False, default="")
     amount = Column(Float, nullable=True)
 

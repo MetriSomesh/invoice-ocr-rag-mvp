@@ -1,6 +1,6 @@
 """Generate a sample invoice PDF for local testing (no external data).
 
-Creates samples/sample-invoice-INV-9912.pdf — a DIGITAL PDF with a text
+Creates samples/sample-invoice-INV-9912.pdf. a DIGITAL PDF with a text
 layer (so the text-layer path is exercised). To test camera-scan OCR,
 print it and photograph it, or screenshot it as a JPG and upload that.
 

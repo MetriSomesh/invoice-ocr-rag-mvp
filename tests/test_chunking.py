@@ -1,4 +1,4 @@
-"""Chunking tests — section detection on real receipt/OCR line shapes."""
+"""Chunking tests. section detection on real receipt/OCR line shapes."""
 import sys
 from pathlib import Path
 
@@ -8,7 +8,7 @@ from app.chunking import _section_for, chunk_text
 
 
 def test_totals_written_with_spaces_or_brackets():
-    # A real Malaysian receipt: "Sub Total(RM)" and "Total(RM)" — neither
+    # A real Malaysian receipt: "Sub Total(RM)" and "Total(RM)". neither
     # contains the word "subtotal", which the old pattern required.
     assert _section_for("(Excluded GST)Sub Total(RM): 313.50", "line_items") == "totals"
     assert _section_for("Total(RM): 332.30", "line_items") == "totals"

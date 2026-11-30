@@ -1,4 +1,4 @@
-"""Layout-aware chunking — the 'layout-aware' half of the RAG pipeline.
+"""Layout-aware chunking. the 'layout-aware' half of the RAG pipeline.
 
 Text is split by document section, not by fixed character windows, so a
 retrieved chunk is a coherent unit (the totals block, a line item, the tax
