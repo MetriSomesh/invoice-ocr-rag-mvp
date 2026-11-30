@@ -74,7 +74,7 @@ extracted; saving it recomputes every check and writes an audit diff:
 
 ### Test suite
 
-**117 passed, 1 skipped** — extraction, GSTIN/GST arithmetic, HSN, rotation
+**118 passed, 1 skipped** — extraction, GSTIN/GST arithmetic, HSN, rotation
 handling, RAG fallbacks, and a full end-to-end upload. Offline and deterministic,
 except the one skip that needs a live Gemini key.
 
