@@ -1,8 +1,8 @@
-# Invoice OCR + RAG — extraction you can audit
+# Invoice OCR + RAG: extraction you can audit
 
 Upload a scanned invoice, get structured fields, a compliance verdict, and a
 grounded answer with citations. Runs locally. **Every number below is measured,
-not claimed — and the app reports its own uncertainty instead of inventing a value.**
+not claimed, and the app reports its own uncertainty instead of inventing a value.**
 
 This is the thing most invoice-extraction demos get wrong. They fill every field,
 because an empty field looks broken. Here an unreadable field stays `null`, the
@@ -22,7 +22,7 @@ sample invoice: RapidOCR at 99.1 confidence, every field read, all 11 checks pas
 
 ## Measured results
 
-### Field extraction — 12 real scanned receipts (SROIE dataset)
+### Field extraction: 12 real scanned receipts (SROIE dataset)
 
 RapidOCR, regex-only extraction, Gemini second pass **off**, generic profile.
 Re-run the suite with `pytest -q`.
@@ -42,12 +42,12 @@ Only 2 of 12 reach `APPROVED`; the rest sit at `REVIEW`. That is the design
 working: single-item receipts have no parseable line-item table, so the line-item
 sum cannot be verified, so the document is not auto-approved. The two field misses
 are OCR misreads in the source text itself (a VAT of `5.89` read as `5.69`, an
-invoice number's `S` read as `G`) — not extraction bugs.
+invoice number's `S` read as `G`). Neither is an extraction bug.
 
 **Denominators are real.** A field is only counted when the receipt actually
 printed it, so `11/11` means eleven receipts printed a TIN and all eleven were read.
 
-### Clean digital sample — Indian GST invoice
+### Clean digital sample: Indian GST invoice
 
 | Metric | Result |
 |---|---|
@@ -57,12 +57,12 @@ printed it, so `11/11` means eleven receipts printed a TIN and all eleven were r
 
 ### What it looks like
 
-The result card, from the capture above — verdict, risk meter, GST split, and the
+The result card, from the capture above. Verdict, risk meter, GST split, and the
 per-check table with the actual arithmetic in the detail column:
 
 ![Result card: APPROVED, risk 0, GST split and the 11-check table](docs/result.png)
 
-Ask the invoice a question. With no API key the answer is extractive — quoted
+Ask the invoice a question. With no API key the answer is extractive: quoted
 lines with their chunk ids, never a fabricated LLM answer:
 
 ![Ask panel: extractive answer citing the chunks used](docs/ask.png)
@@ -74,7 +74,7 @@ extracted; saving it recomputes every check and writes an audit diff:
 
 ### Test suite
 
-**118 passed, 1 skipped** — extraction, GSTIN/GST arithmetic, HSN, rotation
+**118 passed, 1 skipped**: extraction, GSTIN/GST arithmetic, HSN, rotation
 handling, RAG fallbacks, and a full end-to-end upload. Offline and deterministic,
 except the one skip that needs a live Gemini key.
 
@@ -90,11 +90,11 @@ The optional Gemini second pass fills *only* fields regex missed and returns str
 JSON with `null` for anything it cannot find. Any value that breaks
 `subtotal + tax = total` is rejected outright.
 
-**Confidence is shown per upload.** Not a marketing accuracy figure — the actual
+**Confidence is shown per upload.** Not a marketing accuracy figure. The actual
 per-line engine confidence, averaged, alongside which engine ran.
 
 **It does its own arithmetic.** 11 compliance checks (7 generic, 4 India-specific:
-GSTIN validation, CGST+SGST vs IGST, GST rate, HSN). Risk score 0–100. Verdict:
+GSTIN validation, CGST+SGST vs IGST, GST rate, HSN). Risk score 0 to 100. Verdict:
 `APPROVED` / `REVIEW` / `HOLD`.
 
 **Rotation is detected geometrically, not by confidence.** RapidOCR reads a
@@ -102,17 +102,17 @@ GSTIN validation, CGST+SGST vs IGST, GST rate, HSN). Risk score 0–100. Verdict
 cannot catch this. Word geometry can, so a sideways page is retried.
 
 **Two-column headers stay paired.** Label-left / value-right is standard on Indian
-invoices, and flattening merges the whole band into one line — which used to attach
+invoices, and flattening merges the whole band into one line, which used to attach
 the date to the invoice number. The extractor reads the label box and takes the
 value box printed to its right.
 
 **Degrades honestly with no API key.** No `GEMINI_API_KEY`? Retrieval falls back to
-BM25 and answers become *extractive* — the best-matching OCR lines, verbatim, with
+BM25 and answers become *extractive*: the best-matching OCR lines, verbatim, with
 their chunk ids, labelled `extractive-fallback`. Never a fabricated LLM answer.
 
 **Nothing is hard-coded.** No secrets in the source; `.env` is gitignored and only
 `.env.example` ships. No real company names, vendors, or client branding appear in
-this repo — all sample data is synthetic or anonymised.
+this repo. All sample data is synthetic or anonymised.
 
 ---
 
