@@ -304,6 +304,13 @@ async def upload_invoice(
         "ocr_confidence": result.avg_confidence,
         "low_confidence": fields.get("low_confidence"),
         "vendor": inv.vendor, "invoice_number": inv.invoice_number,
+        # The correction form is prefilled from this response, so every
+        # editable field has to be here. Omitting one left the input blank
+        # on a fresh upload and invited a "correction" that deleted a field
+        # the extractor had actually found (invoice_date was the visible one).
+        "invoice_date": inv.invoice_date, "due_date": inv.due_date,
+        "po_number": inv.po_number, "tin": inv.tin,
+        "subtotal": inv.subtotal, "vat_amount": inv.vat_amount,
         "total": inv.total, "currency": inv.currency,
         "missing_fields": inv.missing_fields, "risk_score": inv.risk_score,
         "amount_at_risk": inv.amount_at_risk, "verdict": inv.verdict,

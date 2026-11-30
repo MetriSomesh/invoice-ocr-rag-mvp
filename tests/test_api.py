@@ -144,6 +144,27 @@ def test_e2e_upload_digital_sample_is_approved(client):
     assert got.json()["review_status"] == "pending"
     assert len(got.json()["line_items"]) == 2
 
+
+def test_upload_response_prefills_every_editable_field(client):
+    """The correction form is prefilled from the /upload response.
+
+    A field the extractor found but the response omitted left the input
+    blank, so saving the form "corrected" the invoice by deleting it.
+    invoice_date, subtotal and vat_amount were all missing this way.
+    Every field the correction form edits must come back on upload.
+    """
+    d = _upload(client).json()
+    detail = client.get(f"/invoices/{d['id']}").json()
+    for field in ("invoice_date", "due_date", "po_number", "tin",
+                  "subtotal", "vat_amount", "total", "vendor",
+                  "invoice_number", "gstin", "cgst_amount", "sgst_amount",
+                  "igst_amount"):
+        assert field in d, f"/upload response omits {field!r}"
+        assert d[field] == detail[field], f"{field!r} differs between upload and detail"
+    assert d["invoice_date"] == "17/11/2026"
+    assert d["subtotal"] == 60_000
+    assert d["vat_amount"] == 10_800
+
     # A second upload of the same invoice is a duplicate, not a pass.
     dup = _upload(client)
     assert dup.json()["verdict"] in ("REVIEW", "HOLD")

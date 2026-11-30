@@ -12,6 +12,12 @@ than a missing one.
 
 **Stack:** Python 3.11+ · FastAPI · LangChain · Chroma · Gemini 2.5 Flash (optional) · RapidOCR (ONNX, bundled) · SQLite
 
+![Uploading a scanned GST invoice and reading the compliance verdict](docs/demo.gif)
+
+*Recorded from the running app, no key configured. A 200-DPI scan of the included
+sample invoice: RapidOCR at 99.1 confidence, every field read, all 11 checks pass,
+`APPROVED` risk 0.*
+
 ---
 
 ## Measured results
@@ -48,6 +54,23 @@ printed it, so `11/11` means eleven receipts printed a TIN and all eleven were r
 | RapidOCR confidence | 99.1 |
 | Fields extracted | all correct |
 | Verdict | `APPROVED` |
+
+### What it looks like
+
+The result card, from the capture above — verdict, risk meter, GST split, and the
+per-check table with the actual arithmetic in the detail column:
+
+![Result card: APPROVED, risk 0, GST split and the 11-check table](docs/result.png)
+
+Ask the invoice a question. With no API key the answer is extractive — quoted
+lines with their chunk ids, never a fabricated LLM answer:
+
+![Ask panel: extractive answer citing the chunks used](docs/ask.png)
+
+Human corrections are a first-class flow. The form prefills with what was
+extracted; saving it recomputes every check and writes an audit diff:
+
+![Correction form prefilled with extracted values](docs/correction.png)
 
 ### Test suite
 
@@ -395,8 +418,13 @@ app/compliance.py 11 checks (7 generic + 4 India-only), risk score, verdict
 app/rag.py LangChain Chroma + Gemini, BM25 + extractive fallbacks
 app/schemas.py Pydantic request/response models
 app/static/ index.html / app.js / styles.css (UI)
+docs/ demo.gif + screenshots, recorded from the running app
 scripts/generate_sample_invoice.py sample PDF generator (reportlab)
 tests/test_extraction.py pure-logic unit tests (offline)
 tests/test_india.py GSTIN / CGST+SGST / IGST / HSN + India API tests
 samples/ uploads/ chroma_db/ invoice-ocr-rag.db created at runtime
 ```
+
+## License
+
+[MIT](LICENSE)
